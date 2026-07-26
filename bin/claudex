@@ -18,7 +18,7 @@
 
 set -euo pipefail
 
-CLAUDEX_VERSION="0.1.0"
+CLAUDEX_VERSION="0.1.1"
 CLAUDEX_REPO="${CLAUDEX_REPO:-Micuks/claudex}"
 CLIPROXY_RELEASES="${CLIPROXY_RELEASES:-https://github.com/router-for-me/CLIProxyAPI/releases}"
 # Pin by default for reproducibility; override with CLIPROXY_VERSION=latest or a tag
@@ -40,6 +40,9 @@ CLAUDEX_SONNET_MODEL="${CLAUDEX_SONNET_MODEL:-gpt-5.6-terra}"
 CLAUDEX_HAIKU_MODEL="${CLAUDEX_HAIKU_MODEL:-gpt-5.6-luna}"
 
 BASE_URL="http://${CLIPROXY_HOST}:${CLIPROXY_PORT}"
+CLAUDEX_CONFIG_DIR="${CLAUDEX_CONFIG_DIR:-$HOME/.config/claudex}"
+CLAUDEX_SESSION_SETTINGS="${CLAUDEX_SESSION_SETTINGS:-$CLAUDEX_CONFIG_DIR/session-settings.json}"
+CLIPROXY_API_KEY_FILE="${CLIPROXY_API_KEY_FILE:-$HOME/.cli-proxy-api/api-key}"
 
 die() { printf 'claudex: %s\n' "$*" >&2; exit 1; }
 info() { printf 'claudex: %s\n' "$*" >&2; }
@@ -212,6 +215,7 @@ require_bin() {
 }
 
 proxy_listening() {
+  resolve_api_key
   if have curl; then
     curl -fsS --max-time 1 "${BASE_URL}/v1/models" \
       -H "Authorization: Bearer ${CLIPROXY_API_KEY}" >/dev/null 2>&1
@@ -448,8 +452,92 @@ cmd_doctor() {
   fi
   echo
   echo "== defaults =="
+  resolve_api_key
   echo "model=$CLAUDEX_MODEL opus=$CLAUDEX_OPUS_MODEL sonnet=$CLAUDEX_SONNET_MODEL haiku=$CLAUDEX_HAIKU_MODEL"
   echo "base_url=$BASE_URL auth_token=$CLIPROXY_API_KEY"
+  echo "session-settings: $CLAUDEX_SESSION_SETTINGS $([ -f "$CLAUDEX_SESSION_SETTINGS" ] && echo OK || echo '(written on launch)')"
+  warn_settings_base_conflict
+}
+
+
+# Prefer real gateway key: env → api-key file → first config.yaml api-keys entry → default.
+resolve_api_key() {
+  # Explicit non-default env wins.
+  if [[ -n "${CLIPROXY_API_KEY:-}" && "${CLIPROXY_API_KEY}" != "sk-claudex-local" ]]; then
+    return 0
+  fi
+  if [[ -f "$CLIPROXY_API_KEY_FILE" ]]; then
+    local k
+    k="$(tr -d '[:space:]' <"$CLIPROXY_API_KEY_FILE" 2>/dev/null || true)"
+    if [[ -n "$k" ]]; then
+      CLIPROXY_API_KEY="$k"
+      return 0
+    fi
+  fi
+  if [[ -f "$CLIPROXY_CONFIG" ]]; then
+    local k
+    k="$(py - "$CLIPROXY_CONFIG" <<'PY'
+import sys, re
+text = open(sys.argv[1], encoding="utf-8").read()
+# simple yaml list under api-keys:
+m = re.search(r'api-keys:\s*\n(?:\s*-\s*["\']?([^\s"\']+)["\']?\s*\n)', text)
+if m:
+    print(m.group(1))
+PY
+)" || true
+    if [[ -n "${k:-}" ]]; then
+      CLIPROXY_API_KEY="$k"
+      return 0
+    fi
+  fi
+  CLIPROXY_API_KEY="${CLIPROXY_API_KEY:-sk-claudex-local}"
+}
+
+# Claude Code applies ~/.claude/settings.json `env` over process exports (and
+# hot-reloads when tools rewrite that file). Process env alone is not enough —
+# pass a higher-precedence --settings file so ANTHROPIC_BASE_URL stays on :8317.
+write_session_settings() {
+  mkdir -p "$CLAUDEX_CONFIG_DIR"
+  local out="${CLAUDEX_SESSION_SETTINGS}"
+  CLAUDEX_SESSION_SETTINGS_PATH="$out" py - <<'PY'
+import json, os
+path = os.environ["CLAUDEX_SESSION_SETTINGS_PATH"]
+keys = [
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "ENABLE_TOOL_SEARCH",
+    "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT",
+    "CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY",
+]
+env = {k: os.environ[k] for k in keys if os.environ.get(k)}
+# Clear API-key auth so ~/.claude/settings.json leftovers cannot win.
+env["ANTHROPIC_API_KEY"] = ""
+with open(path, "w", encoding="utf-8") as f:
+    json.dump({"env": env}, f, indent=2)
+    f.write("\n")
+print(path)
+PY
+}
+
+warn_settings_base_conflict() {
+  local settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+  [[ -f "$settings" ]] || return 0
+  local base=""
+  base="$(py -c "import json,sys; d=json.load(open(sys.argv[1])); print((d.get('env') or {}).get('ANTHROPIC_BASE_URL',''))" "$settings" 2>/dev/null || true)"
+  [[ -n "$base" ]] || return 0
+  local want="${BASE_URL%/}"
+  local have="${base%/}"
+  if [[ "$have" != "$want" ]]; then
+    info "NOTE: ~/.claude/settings.json ANTHROPIC_BASE_URL=${base}"
+    info "      claudex overrides via --settings → ${BASE_URL}"
+  fi
 }
 
 has_codex_auth() {
@@ -462,6 +550,7 @@ has_codex_auth() {
 }
 
 cmd_run_claude() {
+  resolve_api_key
   require_bin
   if ! have claude; then
     die "claude not found in PATH
@@ -479,11 +568,44 @@ Install Claude Code:  npm i -g @anthropic-ai/claude-code"
 
   cmd_proxy_start
 
+  # Absorb --model / --settings so gateway env always wins over settings.json.
+  local model="${CLAUDEX_MODEL}"
+  local -a args=()
+  local skip_mode="" # model | settings
+  local a
+  local saw_user_settings=0
+  for a in "$@"; do
+    if [[ "$skip_mode" == model ]]; then
+      model="$a"
+      skip_mode=""
+      continue
+    fi
+    if [[ "$skip_mode" == settings ]]; then
+      skip_mode=""
+      continue
+    fi
+    case "$a" in
+      --model) skip_mode=model ;;
+      --model=*) model="${a#--model=}" ;;
+      --settings)
+        saw_user_settings=1
+        skip_mode=settings
+        ;;
+      --settings=*)
+        saw_user_settings=1
+        ;;
+      *) args+=("$a") ;;
+    esac
+  done
+  if [[ $saw_user_settings -eq 1 ]]; then
+    info "NOTE: ignoring caller --settings; claudex supplies gateway env via --settings"
+  fi
+
   export ANTHROPIC_BASE_URL="$BASE_URL"
   export ANTHROPIC_AUTH_TOKEN="$CLIPROXY_API_KEY"
   unset ANTHROPIC_API_KEY 2>/dev/null || true
 
-  export ANTHROPIC_MODEL="$CLAUDEX_MODEL"
+  export ANTHROPIC_MODEL="$model"
   export ANTHROPIC_DEFAULT_OPUS_MODEL="$CLAUDEX_OPUS_MODEL"
   export ANTHROPIC_DEFAULT_SONNET_MODEL="$CLAUDEX_SONNET_MODEL"
   export ANTHROPIC_DEFAULT_HAIKU_MODEL="$CLAUDEX_HAIKU_MODEL"
@@ -493,9 +615,25 @@ Install Claude Code:  npm i -g @anthropic-ai/claude-code"
   export CLAUDE_CODE_ALWAYS_ENABLE_EFFORT="${CLAUDE_CODE_ALWAYS_ENABLE_EFFORT:-1}"
   export ENABLE_TOOL_SEARCH="${ENABLE_TOOL_SEARCH:-false}"
   export CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY="${CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY:-3}"
+  export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-1}"
 
-  info "Claude Code → CLIProxyAPI(${BASE_URL}) → Codex  model=${CLAUDEX_MODEL}"
-  exec claude --model "$CLAUDEX_MODEL" "$@"
+  # Keep local CLIProxyAPI off the HTTP(S) proxy path
+  local no_proxy_val="${NO_PROXY:-${no_proxy:-}}"
+  case ",${no_proxy_val}," in
+    *",${CLIPROXY_HOST},"*|*",localhost,"*|*",127.0.0.1,"*) ;;
+    *) no_proxy_val="${CLIPROXY_HOST},localhost,127.0.0.1${no_proxy_val:+,${no_proxy_val}}" ;;
+  esac
+  export NO_PROXY="$no_proxy_val"
+  export no_proxy="$no_proxy_val"
+
+  warn_settings_base_conflict
+  local session_settings
+  session_settings="$(write_session_settings)"
+
+  info "Claude Code → CLIProxyAPI(${BASE_URL}) → Codex  model=${model}"
+  info "slots: opus=${ANTHROPIC_DEFAULT_OPUS_MODEL} sonnet=${ANTHROPIC_DEFAULT_SONNET_MODEL} haiku=${ANTHROPIC_DEFAULT_HAIKU_MODEL}"
+  info "session-settings: ${session_settings}"
+  exec claude --model "$model" --settings "$session_settings" "${args[@]+"${args[@]}"}"
 }
 
 usage() {
@@ -517,6 +655,11 @@ Install on a new machine:
 
 Model overrides (env):
   CLAUDEX_MODEL  CLAUDEX_OPUS_MODEL  CLAUDEX_SONNET_MODEL  CLAUDEX_HAIKU_MODEL
+
+Provider isolation:
+  claudex never writes ~/.claude/settings.json. It launches Claude Code with a
+  temporary --settings file (~/.config/claudex/session-settings.json) so a
+  custom ANTHROPIC_BASE_URL in global settings cannot hijack Codex routing.
 EOF
 }
 

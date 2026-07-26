@@ -6,7 +6,10 @@
 Claude Code  ──ANTHROPIC_BASE_URL──►  CLIProxyAPI(:8317)  ──Codex OAuth──►  GPT-5.6
 ```
 
-Plain `claude` is untouched — env vars only apply inside the `claudex` process.
+Plain `claude` is untouched — `claudex` never writes `~/.claude/settings.json`.
+It launches Claude Code with a higher-precedence `--settings` file
+(`~/.config/claudex/session-settings.json`) so a custom `ANTHROPIC_BASE_URL` in
+global Claude Code settings cannot hijack Codex routing.
 
 ## One-line install
 
@@ -81,22 +84,37 @@ claudex version
 | Path | Purpose |
 |------|---------|
 | `~/.cli-proxy-api/config.yaml` | CLIProxyAPI config (auto-created) |
+| `~/.cli-proxy-api/api-key` | optional client token file (preferred over default) |
 | `~/.cli-proxy-api/codex-*.json` | Codex OAuth tokens |
+| `~/.config/claudex/session-settings.json` | per-launch Claude Code settings (auto-written; not global) |
 | `~/.local/bin/cli-proxy-api` | proxy binary |
 | `~/.local/bin/claudex` | this wrapper |
 
 Defaults:
 
 - listen `127.0.0.1:8317`
-- client token `sk-claudex-local` (`CLIPROXY_API_KEY`)
+- client token resolution: `CLIPROXY_API_KEY` env → `~/.cli-proxy-api/api-key` → first `api-keys` entry in config → `sk-claudex-local`
 - pinned CLIProxyAPI `v7.2.93` (`CLIPROXY_VERSION=latest` to float)
+
+### Why `--settings` (v0.1.1+)
+
+Claude Code applies `~/.claude/settings.json` `env` over process environment
+variables. Older `claudex` only exported `ANTHROPIC_BASE_URL=http://127.0.0.1:8317`,
+so a global micuks / third-party gateway setting would still win. Since **0.1.1**,
+`claudex` writes a session settings file and starts:
+
+```bash
+claude --model "$model" --settings ~/.config/claudex/session-settings.json ...
+```
+
+This keeps Codex routing correct without mutating the global Claude defaults.
 
 ## Publish notes (maintainers)
 
 ```bash
 # GitHub already is the distribution channel for curl + npm github:
-git tag v0.1.0 && git push origin v0.1.0
-gh release create v0.1.0 --generate-notes
+git tag v0.1.1 && git push origin v0.1.1
+gh release create v0.1.1 --generate-notes
 
 # Optional registry publish (requires npm login):
 npm publish
