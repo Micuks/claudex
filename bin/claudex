@@ -18,7 +18,7 @@
 
 set -euo pipefail
 
-CLAUDEX_VERSION="0.1.1"
+CLAUDEX_VERSION="0.1.2"
 CLAUDEX_REPO="${CLAUDEX_REPO:-Micuks/claudex}"
 CLIPROXY_RELEASES="${CLIPROXY_RELEASES:-https://github.com/router-for-me/CLIProxyAPI/releases}"
 # Pin by default for reproducibility; override with CLIPROXY_VERSION=latest or a tag
@@ -38,6 +38,21 @@ CLAUDEX_MODEL="${CLAUDEX_MODEL:-gpt-5.6-sol}"
 CLAUDEX_OPUS_MODEL="${CLAUDEX_OPUS_MODEL:-gpt-5.6-sol}"
 CLAUDEX_SONNET_MODEL="${CLAUDEX_SONNET_MODEL:-gpt-5.6-terra}"
 CLAUDEX_HAIKU_MODEL="${CLAUDEX_HAIKU_MODEL:-gpt-5.6-luna}"
+
+# Codex / GPT-5.x effective context (Claude Code defaults to hardcoded 200k without this).
+# OpenAI Codex client window is ~257k; override with CLAUDEX_CONTEXT_WINDOW.
+CLAUDEX_CONTEXT_WINDOW="${CLAUDEX_CONTEXT_WINDOW:-257000}"
+CLAUDEX_SHARE_DIR="${CLAUDEX_SHARE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/share}"
+if [[ ! -f "$CLAUDEX_SHARE_DIR/model-context-windows.json" ]]; then
+  for cand in     "$HOME/.local/share/claudex"     "$HOME/dev/claudex/share"     "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../share"
+  do
+    if [[ -f "$cand/model-context-windows.json" ]]; then
+      CLAUDEX_SHARE_DIR="$cand"
+      break
+    fi
+  done
+fi
+CLAUDEX_CONTEXT_MAP="${CLAUDEX_CONTEXT_MAP:-$CLAUDEX_SHARE_DIR/model-context-windows.json}"
 
 BASE_URL="http://${CLIPROXY_HOST}:${CLIPROXY_PORT}"
 CLAUDEX_CONFIG_DIR="${CLAUDEX_CONFIG_DIR:-$HOME/.config/claudex}"
@@ -456,6 +471,14 @@ cmd_doctor() {
   echo "model=$CLAUDEX_MODEL opus=$CLAUDEX_OPUS_MODEL sonnet=$CLAUDEX_SONNET_MODEL haiku=$CLAUDEX_HAIKU_MODEL"
   echo "base_url=$BASE_URL auth_token=$CLIPROXY_API_KEY"
   echo "session-settings: $CLAUDEX_SESSION_SETTINGS $([ -f "$CLAUDEX_SESSION_SETTINGS" ] && echo OK || echo '(written on launch)')"
+  local win
+  win="$(resolve_context_window "${CLAUDEX_MODEL}")"
+  echo "context_window: ${win} (CLAUDEX_CONTEXT_WINDOW=${CLAUDEX_CONTEXT_WINDOW:-} map=${CLAUDEX_CONTEXT_MAP})"
+  if [[ -f "$CLAUDEX_CONTEXT_MAP" ]]; then
+    echo "context_map: $CLAUDEX_CONTEXT_MAP OK"
+  else
+    echo "context_map: (none — using default ${CLAUDEX_CONTEXT_WINDOW:-257000})"
+  fi
   warn_settings_base_conflict
 }
 
@@ -493,6 +516,79 @@ PY
   CLIPROXY_API_KEY="${CLIPROXY_API_KEY:-sk-claudex-local}"
 }
 
+
+# Resolve effective context window for a model id (env wins, then map, then 257k).
+resolve_context_window() {
+  local model="$1"
+  if [[ -n "${CLAUDEX_CONTEXT_WINDOW:-}" ]]; then
+    # Explicit env always wins (including the default 257000).
+    # Per-model map is used only when CLAUDEX_CONTEXT_WINDOW is unset... but we
+    # set a default. Allow CLAUDEX_USE_CONTEXT_MAP=1 to prefer the map when present.
+    if [[ "${CLAUDEX_USE_CONTEXT_MAP:-0}" != "1" ]]; then
+      printf '%s\n' "$CLAUDEX_CONTEXT_WINDOW"
+      return 0
+    fi
+  fi
+  py - "$model" "${CLAUDEX_CONTEXT_MAP:-}" "${CLAUDEX_CONTEXT_WINDOW:-257000}" <<'PY'
+import json, sys
+from pathlib import Path
+model = (sys.argv[1] or "").strip()
+path = Path(sys.argv[2]) if sys.argv[2] else Path()
+default = int(sys.argv[3] or 257000)
+windows = {}
+if path.is_file():
+    try:
+        data = json.loads(path.read_text())
+        default = int(data.get("_default") or default)
+        windows = dict(data.get("windows") or {})
+    except Exception:
+        pass
+keys = [model, model.lower()]
+for k in list(keys):
+    if "[" in k:
+        keys.append(k.split("[", 1)[0])
+seen = set()
+for k in keys:
+    if not k or k in seen:
+        continue
+    seen.add(k)
+    if k in windows:
+        print(int(windows[k]))
+        raise SystemExit(0)
+print(default)
+PY
+}
+
+# Claude Code falls back to a hardcoded ~200k window unless told otherwise.
+# Codex GPT models are ~257k; set MAX_CONTEXT_TOKENS + disable the 1M auto path.
+apply_context_env() {
+  local model="$1"
+  local window
+  window="$(resolve_context_window "$model")"
+  export CLAUDEX_RESOLVED_CONTEXT_WINDOW="$window"
+
+  # Prevent Claude Code from treating the session as a first-party 1M model.
+  if [[ "${CLAUDEX_ENABLE_1M_CONTEXT:-0}" == "1" && "$window" -ge 1000000 ]]; then
+    unset CLAUDE_CODE_DISABLE_1M_CONTEXT 2>/dev/null || true
+  else
+    export CLAUDE_CODE_DISABLE_1M_CONTEXT=1
+  fi
+
+  export CLAUDE_CODE_MAX_CONTEXT_TOKENS="$window"
+
+  # Compact before the hard ceiling. Claude Code clamps this to <= context window.
+  # Override global settings that may set 1M compact window for Anthropic models.
+  if [[ -z "${CLAUDEX_KEEP_COMPACT_WINDOW:-}" ]]; then
+    local compact=$((window * 85 / 100))
+    if [[ "$compact" -lt 100000 ]]; then
+      compact=100000
+    fi
+    export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$compact"
+  fi
+
+  info "context window=${window}  compact@${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-auto}  (DISABLE_1M=${CLAUDE_CODE_DISABLE_1M_CONTEXT:-0})"
+}
+
 # Claude Code applies ~/.claude/settings.json `env` over process exports (and
 # hot-reloads when tools rewrite that file). Process env alone is not enough —
 # pass a higher-precedence --settings file so ANTHROPIC_BASE_URL stays on :8317.
@@ -515,6 +611,9 @@ keys = [
     "ENABLE_TOOL_SEARCH",
     "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT",
     "CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY",
+    "CLAUDE_CODE_DISABLE_1M_CONTEXT",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
 ]
 env = {k: os.environ[k] for k in keys if os.environ.get(k)}
 # Clear API-key auth so ~/.claude/settings.json leftovers cannot win.
@@ -617,6 +716,8 @@ Install Claude Code:  npm i -g @anthropic-ai/claude-code"
   export CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY="${CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY:-3}"
   export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-1}"
 
+  apply_context_env "$model"
+
   # Keep local CLIProxyAPI off the HTTP(S) proxy path
   local no_proxy_val="${NO_PROXY:-${no_proxy:-}}"
   case ",${no_proxy_val}," in
@@ -655,6 +756,10 @@ Install on a new machine:
 
 Model overrides (env):
   CLAUDEX_MODEL  CLAUDEX_OPUS_MODEL  CLAUDEX_SONNET_MODEL  CLAUDEX_HAIKU_MODEL
+
+Context (Codex ~257k, not Claude Code's hardcoded 200k):
+  CLAUDEX_CONTEXT_WINDOW=257000 claudex
+  Sets CLAUDE_CODE_MAX_CONTEXT_TOKENS + CLAUDE_CODE_DISABLE_1M_CONTEXT via --settings.
 
 Provider isolation:
   claudex never writes ~/.claude/settings.json. It launches Claude Code with a

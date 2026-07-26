@@ -1,0 +1,18 @@
+{
+  "_comment": "Codex / GPT effective context windows for Claude Code via claudex. Claude Code defaults to ~200k without CLAUDE_CODE_MAX_CONTEXT_TOKENS; Codex client window is ~257k.",
+  "_default": 257000,
+  "windows": {
+    "gpt-5.6-sol": 257000,
+    "sol": 257000,
+    "gpt-5.6-luna": 257000,
+    "luna": 257000,
+    "gpt-5.6-terra": 257000,
+    "terra": 257000,
+    "gpt-5.5": 257000,
+    "gpt-5.4": 257000,
+    "gpt-5.4-mini": 257000,
+    "gpt-5.3-codex": 257000,
+    "gpt-5.3-codex-spark": 257000,
+    "codex-auto-review": 257000
+  }
+}

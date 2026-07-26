@@ -66,6 +66,23 @@ claudex doctor
 
 Override with env: `CLAUDEX_MODEL`, `CLAUDEX_OPUS_MODEL`, `CLAUDEX_SONNET_MODEL`, `CLAUDEX_HAIKU_MODEL`.
 
+## Context window (257k)
+
+Claude Code hardcodes ~**200k** when it does not see a first-party 1M model.
+Codex GPT models are ~**257k**. `claudex` sets:
+
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS=257000` (override: `CLAUDEX_CONTEXT_WINDOW`)
+- `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`
+- `CLAUDE_CODE_AUTO_COMPACT_WINDOW` ≈ 85% of the window
+
+via the per-launch `--settings` file so a global 1M compact setting cannot clamp you back to Anthropic defaults.
+
+```bash
+claudex                          # default 257k
+CLAUDEX_CONTEXT_WINDOW=257000 claudex
+```
+
+
 ## Commands
 
 ```
@@ -87,6 +104,7 @@ claudex version
 | `~/.cli-proxy-api/api-key` | optional client token file (preferred over default) |
 | `~/.cli-proxy-api/codex-*.json` | Codex OAuth tokens |
 | `~/.config/claudex/session-settings.json` | per-launch Claude Code settings (auto-written; not global) |
+| `share/model-context-windows.json` | optional per-model windows (default 257k) |
 | `~/.local/bin/cli-proxy-api` | proxy binary |
 | `~/.local/bin/claudex` | this wrapper |
 
@@ -113,8 +131,8 @@ This keeps Codex routing correct without mutating the global Claude defaults.
 
 ```bash
 # GitHub already is the distribution channel for curl + npm github:
-git tag v0.1.1 && git push origin v0.1.1
-gh release create v0.1.1 --generate-notes
+git tag v0.1.2 && git push origin v0.1.2
+gh release create v0.1.2 --generate-notes
 
 # Optional registry publish (requires npm login):
 npm publish
