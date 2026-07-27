@@ -131,8 +131,8 @@ This keeps Codex routing correct without mutating the global Claude defaults.
 
 ```bash
 # GitHub already is the distribution channel for curl + npm github:
-git tag v0.1.2 && git push origin v0.1.2
-gh release create v0.1.2 --generate-notes
+git tag v0.1.3 && git push origin v0.1.3
+gh release create v0.1.3 --generate-notes
 
 # Optional registry publish (requires npm login):
 npm publish
@@ -143,6 +143,10 @@ npm publish
 - Credentials live only on the machine under `~/.cli-proxy-api/`.
 - CLIProxyAPI uses your ChatGPT/Codex subscription OAuth; respect OpenAI usage limits and terms.
 - Do not expose port `8317` to the public internet without auth hardening.
+
+## macOS note
+
+macOS ships Bash 3.2. `claudex` 0.1.3+ is compatible with `/bin/bash` on macOS.
 
 ## License
 
