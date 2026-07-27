@@ -131,8 +131,8 @@ This keeps Codex routing correct without mutating the global Claude defaults.
 
 ```bash
 # GitHub already is the distribution channel for curl + npm github:
-git tag v0.1.3 && git push origin v0.1.3
-gh release create v0.1.3 --generate-notes
+git tag v0.1.4 && git push origin v0.1.4
+gh release create v0.1.4 --generate-notes
 
 # Optional registry publish (requires npm login):
 npm publish
@@ -146,7 +146,7 @@ npm publish
 
 ## macOS note
 
-macOS ships Bash 3.2. `claudex` 0.1.3+ is compatible with `/bin/bash` on macOS.
+macOS ships Bash 3.2 which cannot parse this script. `claudex` 0.1.4+ uses `#!/usr/bin/env zsh` (macOS default shell).
 
 ## License
 

@@ -1,5 +1,6 @@
-#!/usr/bin/env bash
+#!/usr/bin/env zsh
 # claudex — Claude Code harness + Codex models via local CLIProxyAPI
+# Runs under zsh (macOS default) or bash 4+; shebang is zsh for macOS /bin/bash 3.2.
 #
 # Architecture:
 #   Claude Code → ANTHROPIC_BASE_URL → CLIProxyAPI → Codex OAuth → GPT models
@@ -18,7 +19,7 @@
 
 set -euo pipefail
 
-CLAUDEX_VERSION="0.1.3"
+CLAUDEX_VERSION="0.1.4"
 CLAUDEX_REPO="${CLAUDEX_REPO:-Micuks/claudex}"
 CLIPROXY_RELEASES="${CLIPROXY_RELEASES:-https://github.com/router-for-me/CLIProxyAPI/releases}"
 # Pin by default for reproducibility; override with CLIPROXY_VERSION=latest or a tag
@@ -42,12 +43,28 @@ CLAUDEX_HAIKU_MODEL="${CLAUDEX_HAIKU_MODEL:-gpt-5.6-luna}"
 # Codex / GPT-5.x effective context (Claude Code defaults to hardcoded 200k without this).
 # OpenAI Codex client window is ~257k; override with CLAUDEX_CONTEXT_WINDOW.
 CLAUDEX_CONTEXT_WINDOW="${CLAUDEX_CONTEXT_WINDOW:-257000}"
-CLAUDEX_SHARE_DIR="${CLAUDEX_SHARE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/share}"
+# Resolve install/share dir (bash + zsh; avoid bash-only BASH_SOURCE alone)
+CLAUDEX_SELF="${BASH_SOURCE[0]:-}"
+if [[ -z "${CLAUDEX_SELF}" && -n "${ZSH_VERSION:-}" ]]; then
+  # zsh: path of current script
+  CLAUDEX_SELF="${(%):-%x}"
+fi
+if [[ -z "${CLAUDEX_SELF}" ]]; then
+  CLAUDEX_SELF="$0"
+fi
+CLAUDEX_BIN_DIR="$(cd "$(dirname "$CLAUDEX_SELF")" && pwd)"
+CLAUDEX_SHARE_DIR="${CLAUDEX_SHARE_DIR:-$CLAUDEX_BIN_DIR/../share}"
+if [[ -d "$CLAUDEX_SHARE_DIR" ]]; then
+  CLAUDEX_SHARE_DIR="$(cd "$CLAUDEX_SHARE_DIR" && pwd)"
+fi
 if [[ ! -f "$CLAUDEX_SHARE_DIR/model-context-windows.json" ]]; then
-  for cand in     "$HOME/.local/share/claudex"     "$HOME/dev/claudex/share"     "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../share"
+  for cand in \
+    "$HOME/.local/share/claudex" \
+    "$HOME/dev/claudex/share" \
+    "$CLAUDEX_BIN_DIR/../share"
   do
     if [[ -f "$cand/model-context-windows.json" ]]; then
-      CLAUDEX_SHARE_DIR="$cand"
+      CLAUDEX_SHARE_DIR="$(cd "$cand" && pwd)"
       break
     fi
   done
@@ -63,6 +80,8 @@ die() { printf 'claudex: %s\n' "$*" >&2; exit 1; }
 info() { printf 'claudex: %s\n' "$*" >&2; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+
 
 http_get() {
   # usage: http_get URL [extra curl args...]  → stdout
